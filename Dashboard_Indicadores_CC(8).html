@@ -21161,6 +21161,26 @@ async function ccBuscarLlamadas(){
      cliente, código, cierre y TMO), agrupadas por asesor con su total. Con los
      botones 1 y 2 de Excel se ve solo el total de cada asesor o todas sus llamadas.
    · Asesor por código (+ usuario de Genesys) · Por día
+
+   v22.47 (Oscar, 2026-12-15): la hoja "Por asesor" no cuadraba con la pestaña (un asesor de
+   WhatsApp: 724 en pantalla, 680 filas en la hoja). Tres causas, las tres de esta hoja:
+   · Era una fila por asesor y conversación. Un chat de WhatsApp sigue abierto varios días:
+     si el mismo asesor lo atendía y cerraba dos veces, Genesys contaba dos y la hoja una.
+   · La fecha era la del momento en que el asesor empezó. Genesys cuenta cada atención el
+     día en que se cierra.
+   · La consulta de detalle de Genesys solo devuelve las conversaciones que EMPEZARON en un
+     día (UTC) que toca el intervalo y que no habían terminado antes. Como se pide día por
+     día en hora de Honduras, un chat que empezó de noche y siguió después de medianoche
+     venía en la consulta de dos días (filas repetidas), y uno que empezó antes del período
+     no venía nunca aunque se atendiera adentro (filas que faltaban).
+   Ahora cada fila es una atención que Genesys cuenta: cada "tHandle" de la sesión del
+   asesor, con la fecha y la hora en que se cerró (emitDate), su tiempo y el código de ESA
+   sesión. Es la misma cuenta de los agregados, así que suma lo mismo que la pestaña. Se
+   revisan también unos días hacia atrás para alcanzar lo que empezó antes (CC_DIAS_ANTES:
+   7 días en mensajes y 1 en voz; si todavía faltan, hasta 21 y 3), se quitan las repetidas
+   y la hoja dice si quedó igual que el conteo de Genesys o cuántas faltan. Si Genesys no
+   manda las marcas, se arma con los tramos de cada sesión y se avisa.
+   Columnas nuevas al final: fecha y hora en que el asesor empezó esa atención.
    ============================================================ */
 function ccXlOcupado(){ return CC.xl.estado==="trayendo" || CC.xl.estado==="armando"; }
 function ccXlProg(t){ CC.xl.progreso = t; const el = document.getElementById("cc-xl-txt"); if(el) el.textContent = t; }
@@ -21171,19 +21191,31 @@ function ccEstadoXl(){
   if(x.estado==="error") return `<div class="qa-estado error">⚠️ No se pudieron traer las llamadas para el Excel: ${qaEsc(x.error)} <button type="button" class="qa-chip" data-ccaccion="excel" style="margin-left:auto;">Reintentar</button><button type="button" class="qa-chip" data-ccaccion="excelsinll">Bajar el Excel sin las llamadas</button></div>`;
   return "";
 }
-// De una conversación: cada asesor que la atendió en una cola del skill (con el canal del skill) y ya terminó
-function ccFilasDeConv(c, idSet, qById){
+// v22.47: cuántos días hacia atrás se revisan para alcanzar las conversaciones que empezaron antes del
+// período (un chat puede seguir abierto varios días; una llamada, casi nunca más de unas horas). Van por
+// tandas: primero hasta el primer número; solo si todavía faltan atenciones se sigue hasta el siguiente.
+const CC_DIAS_ANTES = { mensajes:[7, 14, 21], voz:[1, 3] };
+function ccDiasAntes(cat){
+  const canales = GENESYS_CATEGORIA_MEDIA_FILTER[cat];
+  return canales && canales.some(c=> c!=="voice") ? CC_DIAS_ANTES.mensajes : CC_DIAS_ANTES.voz;
+}
+// De una conversación: cada atención de un asesor en una cola del skill (con el canal del skill).
+// v22.47: una fila por cada atención que Genesys cuenta, o sea cada "tHandle" de la sesión del asesor:
+// `fin` es cuando se cerró (el momento en que Genesys la suma), `t` su tiempo y `wrap` el código de ESA
+// sesión. `est.marcas` queda en true si Genesys mandó las marcas (metrics). Las filas con deMarca:false
+// son el respaldo armado con los tramos de la sesión: solo se usan si no vino ninguna marca.
+function ccFilasDeConv(c, idSet, qById, est){
   const parts = c.participants || [];
   const cust = parts.find(p=> p.purpose==="customer" || p.purpose==="external");
   const cs = cust && cust.sessions && cust.sessions[0];
   const dir = (cs && cs.direction) || c.originatingDirection || "";
   const ani = cs ? ((dir==="outbound" ? cs.dnis : cs.ani) || "") : "";
   const out = [];
-  parts.forEach(p=>{
-    if((p.purpose!=="agent" && p.purpose!=="user") || !p.userId) return;
-    let habla = false, cerrada = !!c.conversationEnd, t = 0, wrap = "", cola = "", media = "", ini = "";
-    (p.sessions||[]).forEach(se=>{
-      if(!media && se.mediaType) media = se.mediaType;
+  parts.forEach((p, ip)=>{
+    (p.sessions||[]).forEach((se, is)=>{
+      if(est && Array.isArray(se.metrics) && se.metrics.length) est.marcas = true;
+      if((p.purpose!=="agent" && p.purpose!=="user") || !p.userId) return;
+      let habla = false, cerrada = false, t = 0, wrap = "", cola = "", ini = "", fin = "";
       (se.segments||[]).forEach(sg=>{
         const dur = qaSegDur(sg);
         if(sg.segmentType==="interact"){ habla = true; t += dur; if(!ini || sg.segmentStart < ini) ini = sg.segmentStart; }
@@ -21191,10 +21223,15 @@ function ccFilasDeConv(c, idSet, qById){
         else if(sg.segmentType==="wrapup"){ t += dur; if(sg.segmentEnd) cerrada = true; }
         if(sg.wrapUpCode) wrap = sg.wrapUpCode;
         if(sg.queueId && !cola) cola = sg.queueId;
+        if(sg.segmentEnd && sg.segmentEnd > fin) fin = sg.segmentEnd;
       });
+      if(!idSet.has(cola) || !genesysMediaAllowedForQueue(cola, se.mediaType || undefined, qById)) return;
+      const base = { cid: c.conversationId, ani, uid: p.userId, wrap, cola, ses: se.sessionId || `${ip}.${is}` };
+      (se.metrics||[]).forEach(m=>{
+        if(m && m.name==="tHandle" && m.emitDate) out.push(Object.assign({ fin: m.emitDate, ini: ini || m.emitDate, t: (Number(m.value)||0)/1000, deMarca:true }, base));
+      });
+      if(habla && fin && (cerrada || c.conversationEnd)) out.push(Object.assign({ fin, ini: ini || fin, t, deMarca:false }, base));
     });
-    if(!habla || !cerrada || !idSet.has(cola) || !genesysMediaAllowedForQueue(cola, media || undefined, qById)) return;
-    out.push({ cid: c.conversationId, ini: ini || c.conversationStart, ani, uid: p.userId, wrap, t, cola });
   });
   return out;
 }
@@ -21204,21 +21241,42 @@ async function ccTraerLlamadasExcel(d, onProg, cancelado){
   if(!ids.length) throw new Error(`No encontré colas de Genesys para el skill ${d.cat}.`);
   const idSet = new Set(ids), qById = genesysState.queuesById || {};
   const filtro = [qaFiltroOr("queueId", ids)];
-  const filas = [], dias = d.dias.slice().reverse();   // de lo más reciente a lo más viejo
-  let traidas = 0, i = 0;
+  // v22.47: la consulta de detalle solo devuelve lo que EMPEZÓ en un día (UTC) que toca el intervalo. Por eso
+  // se piden también unos días antes del período, y de todo se dejan las atenciones cerradas en el período.
+  const rango = genesysRangeISOInclusive(d.desde, d.hasta), t0 = Date.parse(rango.startISO), t1 = Date.parse(rango.endISO);
+  const todas = [], vistas = new Set(), est = { marcas:false };
+  let traidas = 0, i = 0, dias = [];
   const unDia = async dia=>{
     const startISO = new Date(`${dia}T00:00:00.000-06:00`).toISOString(), endISO = new Date(`${dia}T23:59:59.999-06:00`).toISOString();
     for(let page=1; page<=2000; page++){
       if(cancelado()) return;
       const r = await qaFetch("/api/v2/analytics/conversations/details/query", { method:"POST", body: JSON.stringify({ interval:`${startISO}/${endISO}`, order:"asc", orderBy:"conversationStart", paging:{ pageSize:100, pageNumber:page }, segmentFilters: filtro }) });
       const convs = (r && r.conversations) || [];
-      convs.forEach(c=>{ for(const x of ccFilasDeConv(c, idSet, qById)) filas.push(x); });
+      convs.forEach(c=>{ for(const x of ccFilasDeConv(c, idSet, qById, est)){
+        const tf = Date.parse(x.fin);
+        if(!(tf >= t0 && tf <= t1)) continue;                    // cuenta el día en que se cerró
+        const k = `${x.deMarca ? 1 : 0}|${x.cid}|${x.ses}|${x.fin}`;
+        if(vistas.has(k)) continue;                              // la misma conversación viene en la consulta de dos días
+        vistas.add(k); x.tf = tf; todas.push(x);
+      } });
       traidas += convs.length; onProg(traidas);
       if(convs.length < 100) break;
     }
   };
   const trabajar = async ()=>{ while(i < dias.length && !cancelado()) await unDia(dias[i++]); };
-  await Promise.all([trabajar(), trabajar(), trabajar()]);
+  const elegidas = ()=> todas.filter(x=> x.deMarca===est.marcas);
+  let antes = 0;
+  for(const tope of ccDiasAntes(d.cat)){
+    dias = antes ? [] : d.dias.slice().reverse();                         // de lo más reciente a lo más viejo
+    for(let k=antes+1; k<=tope; k++) dias.push(qaSumarDias(d.desde, -k));
+    i = 0;
+    await Promise.all([trabajar(), trabajar(), trabajar()]);
+    antes = tope;
+    if(cancelado() || elegidas().length >= d.n) break;                    // ya están todas las que Genesys cuenta
+  }
+  const filas = elegidas();
+  filas.modo = est.marcas ? "marcas" : "tramos";   // "tramos": Genesys no mandó las marcas y se armó con los tramos
+  filas.antes = antes;                             // hasta cuántos días antes del período se buscó
   return filas;
 }
 // Nombre y usuario de Genesys de cada asesor, y el nombre de los códigos que no salieron en los conteos
@@ -21320,10 +21378,10 @@ function ccArmarExcel(d, llamadas, motivoSin){
     h.panel = { x: 1, y: 5 }; h.filtro = `A5:${col(enc.length-1)}${rt}`;
     agregar(h, "Resumen por asesor");
   }
-  // ---- Por asesor: llamada por llamada, agrupadas por asesor con su total ----
+  // ---- Por asesor: atención por atención (v22.47), agrupadas por asesor con su total ----
   {
     const h = new XlsHoja();
-    const enc = ["Asesor", "Usuario de Genesys", "Fecha", "Hora", "ID de la llamada", "Número del cliente", "Código de conclusión (ruta)", "Código en Genesys", "Grupo (para vigilar)", "Cierre", "TMO", "Cola"];
+    const enc = ["Asesor", "Usuario de Genesys", "Fecha de fin", "Hora de fin", "ID de la llamada", "Número del cliente", "Código de conclusión (ruta)", "Código en Genesys", "Grupo (para vigilar)", "Cierre", "TMO", "Cola", "Fecha de inicio", "Hora de inicio"];
     if(!llamadas){
       cabecera(h, "Códigos de conclusión · Por asesor (cada llamada)");
       h.set(4, 0, `Este Excel no trae las llamadas (${motivoSin || "Genesys no las entregó"}). Para tenerlas, volvé a tocar "⬇️ Excel".`, "seccion");
@@ -21339,12 +21397,23 @@ function ccArmarExcel(d, llamadas, motivoSin){
       };
       const porU = new Map();
       llamadas.forEach(f=>{ if(!porU.has(f.uid)) porU.set(f.uid, []); porU.get(f.uid).push(f); });
-      const asesores = Array.from(porU.entries()).map(([uid, l])=> ({ uid, nombre: ccNombre(uid), l: l.slice().sort((a, b)=> a.ini < b.ini ? -1 : a.ini > b.ini ? 1 : 0) }))
+      const momento = f=> f.tf || Date.parse(f.fin) || 0;
+      const asesores = Array.from(porU.entries()).map(([uid, l])=> ({ uid, nombre: ccNombre(uid), l: l.slice().sort((a, b)=> momento(a) - momento(b)) }))
         .sort((a, b)=> a.nombre.localeCompare(b.nombre, "es"));
-      cabecera(h, "Códigos de conclusión · Por asesor (cada llamada)", `Skill ${d.cat}  ·  ${periodo}  ·  ${fmtNum(llamadas.length)} llamadas de ${fmtNum(asesores.length)} asesores`,
-        `${generado}  ·  Con los botones 1 y 2 de la izquierda se ve solo el total de cada asesor o todas sus llamadas. El ID de la llamada se puede buscar en Genesys.`);
+      // v22.47: ¿la lista quedó igual que el conteo de Genesys (el de la pestaña y las otras hojas)?
+      const dif = d.n - llamadas.length;
+      const cuadre = dif===0 ? "igual que el conteo de Genesys" : `Genesys cuenta ${fmtNum(d.n)}: ${dif>0 ? (dif===1 ? "falta" : "faltan") : (dif===-1 ? "sobra" : "sobran")} ${fmtNum(Math.abs(dif))}`;
+      cabecera(h, "Códigos de conclusión · Por asesor (cada llamada)", `Skill ${d.cat}  ·  ${periodo}  ·  ${fmtNum(llamadas.length)} llamadas de ${fmtNum(asesores.length)} asesores  ·  ${cuadre}`,
+        `${generado}  ·  Cada fila es una atención que Genesys contó: una llamada, o cada vez que un asesor atendió y cerró un chat. La fecha y la hora de fin son las del cierre, que es el día en que Genesys la suma. Con los botones 1 y 2 de la izquierda se ve solo el total de cada asesor o todas sus filas. El ID se puede buscar en Genesys.`);
+      const avisos = [];
+      if(llamadas.modo==="tramos" && llamadas.length) avisos.push("Genesys no entregó la marca de cada atención: las filas se armaron con los tramos de cada asesor y pueden no cuadrar con el conteo.");
+      const diasAntes = llamadas.antes===1 ? "1 día" : `${llamadas.antes || 0} días`;
+      if(dif===1) avisos.push(`La que falta es de una conversación que empezó más de ${diasAntes} antes del período (no se busca más atrás) o que se cerró mientras se armaba el Excel.`);
+      else if(dif>1) avisos.push(`Las ${fmtNum(dif)} que faltan son de conversaciones que empezaron más de ${diasAntes} antes del período (no se busca más atrás) o que se cerraron mientras se armaba el Excel.`);
+      else if(dif<0) avisos.push(`${dif===-1 ? "Sobra 1: se cerró" : `Sobran ${fmtNum(-dif)}: se cerraron`} después de consultar los totales. Volvé a tocar "Consultar" y bajá el Excel de nuevo.`);
+      if(avisos.length) h.set(3, 0, avisos.join(" "), "seccion");
       const r0 = 4;
-      h.fila(r0, 0, enc, enc.map((x, i)=> [2,3,9,10].includes(i) ? "enc" : "encIzq")); h.filas[r0] = { hpt: 30 };
+      h.fila(r0, 0, enc, enc.map((x, i)=> [2,3,9,10,12,13].includes(i) ? "enc" : "encIzq")); h.filas[r0] = { hpt: 30 };
       const tipoFila = [];   // "d" llamada · "ds" llamada sin código · "s" total del asesor · "t" total general
       const resumenGrupos = lista=>{ const m = new Map(); lista.forEach(f=> f._g.forEach(g=> m.set(g, (m.get(g) || 0) + 1))); return Array.from(m.entries()).sort((a, b)=> b[1] - a[1]).map(([g, n])=> `${g}: ${fmtNum(n)}`).join(" · "); };
       let r = r0 + 1, tTot = 0;
@@ -21352,21 +21421,23 @@ function ccArmarExcel(d, llamadas, motivoSin){
         let tA = 0;
         const usuario = ccUsuarioDe(a.uid);
         a.l.forEach(f=>{
-          const c = entrada(f.wrap), hn = qaHn(f.ini);
+          const c = entrada(f.wrap), hn = qaHn(f.fin), hi = qaHn(f.ini);   // v22.47: la fila se fecha cuando se cerró; el inicio va al final
           f._g = CC_GRUPOS.filter(g=> g.f(c)).map(g=> g.nom);
           h.fila(r, 0, [a.nombre, usuario, hn ? serial(qaIsoDia(hn.y, hn.mo, hn.d)) : "", hn ? (hn.h*60 + hn.mi)/1440 : "", f.cid, f.ani ? qaLimpiarTel(f.ani) : "",
-            c.clave, c.nombre || (c.sinCodigo ? "Sin código" : ""), f._g.join(", "), cierre(c), seg(f.t), qaQueueName(f.cola)]);
+            c.clave, c.nombre || (c.sinCodigo ? "Sin código" : ""), f._g.join(", "), cierre(c), seg(f.t), qaQueueName(f.cola),
+            hi ? serial(qaIsoDia(hi.y, hi.mo, hi.d)) : "", hi ? (hi.h*60 + hi.mi)/1440 : ""]);
           h.filas[r] = { level: 1 }; tipoFila[r] = c.sinCodigo ? "ds" : "d";
           tA += f.t; r++;
         });
-        h.fila(r, 0, [`Total de ${a.nombre}`, usuario, "", "", `${fmtNum(a.l.length)} llamada${a.l.length===1?"":"s"}`, "", "", "", resumenGrupos(a.l), "", seg(tA/a.l.length), ""]);
+        const ofi = d.usr.get(a.uid);   // v22.47: lo que Genesys cuenta de ese asesor, si no es lo mismo
+        h.fila(r, 0, [`Total de ${a.nombre}`, usuario, "", "", `${fmtNum(a.l.length)} llamada${a.l.length===1?"":"s"}${ofi && ofi.n!==a.l.length ? ` · Genesys cuenta ${fmtNum(ofi.n)}` : ""}`, "", "", "", resumenGrupos(a.l), "", seg(tA/a.l.length), "", "", ""]);
         tipoFila[r] = "s"; tTot += tA; r++;
       });
-      h.fila(r, 0, [`Total general (${fmtNum(asesores.length)} asesor${asesores.length===1?"":"es"})`, "", "", "", `${fmtNum(llamadas.length)} llamadas`, "", "", "", resumenGrupos(llamadas), "", llamadas.length ? seg(tTot/llamadas.length) : "", ""]);
+      h.fila(r, 0, [`Total general (${fmtNum(asesores.length)} asesor${asesores.length===1?"":"es"})`, "", "", "", `${fmtNum(llamadas.length)} llamadas${dif ? ` · Genesys cuenta ${fmtNum(d.n)}` : ""}`, "", "", "", resumenGrupos(llamadas), "", llamadas.length ? seg(tTot/llamadas.length) : "", "", "", ""]);
       tipoFila[r] = "t";
-      const ED = ["txt", "txt", "fechaC", "dHora", "txt", "txtC", "txt", "txt", "txt", "txtC", "tmo", "txt"];
-      const ES = ["subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTmo", "subTxt"];
-      const ET = ["totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTmo", "totTxt"];
+      const ED = ["txt", "txt", "fechaC", "dHora", "txt", "txtC", "txt", "txt", "txt", "txtC", "tmo", "txt", "fechaC", "dHora"];
+      const ES = ["subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTxt", "subTmo", "subTxt", "subTxt", "subTxt"];
+      const ET = ["totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTxt", "totTmo", "totTxt", "totTxt", "totTxt"];
       h.estiloDe = ({ r: fila, c })=>{
         const t = tipoFila[fila];
         if(!t) return null;
@@ -21374,8 +21445,8 @@ function ccArmarExcel(d, llamadas, motivoSin){
         if(t==="t") return ET[c];
         return c===9 && t==="ds" ? "warn" : ED[c];
       };
-      h.colFmt = { 2:"fecha", 3:"hora", 10:"tmo" }; h.colFmtDesde = r0 + 1;
-      h.cols = [28, 32, 11, 7, 38, 14, 52, 44, 28, 19, 8, 30];
+      h.colFmt = { 2:"fecha", 3:"hora", 10:"tmo", 12:"fecha", 13:"hora" }; h.colFmtDesde = r0 + 1;
+      h.cols = [28, 32, 11, 7, 38, 14, 52, 44, 28, 19, 8, 30, 11, 7];
       h.panel = { x: 1, y: r0 + 1 };
       h.filtro = `A${r0+1}:${col(enc.length-1)}${r}`;
       h.esquema = 1;   // filas agrupadas por asesor (botones 1 y 2 de Excel)
