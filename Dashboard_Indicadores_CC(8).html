@@ -10157,6 +10157,15 @@ const GENESYS_QUEUE_TO_CATEGORIA = {
   "HN_WA_SAC_Movil_Soporte": "WhatsApp",
   "HN_WA_SAC_Movil_Soporte_Pendientes": "WhatsApp",
   "NO_TRANSFERIR-HN_WA_SAC_Movil_Antigua": "WhatsApp",
+  // v22.48 (2026-12-16): colas de "WA Masivo" con su nombre actual en Genesys (lista de Oscar del 15/12).
+  // Los nombres de arriba NO se quitan: Genesys guarda los datos por ID, así que una cola renombrada recupera
+  // todo su histórico con el nombre nuevo, y una cola que sigue con el nombre viejo sigue sumando.
+  "HN_WA_SAC_Reserva": "WhatsApp",
+  "NO_TRANSFERIR-Fijo_Sop": "WhatsApp",
+  "NO_TRANSFERIR-Movil_Antigua": "WhatsApp",
+  "NO_TRANSFERIR-Movil_Pend": "WhatsApp",
+  "NO_TRANSFERIR-Movil_Sop": "WhatsApp",
+  "NO_TRANSFERIR-Movil_Sop_Pend": "WhatsApp",
   // Categorías nuevas agregadas a pedido de Oscar (2026-09-10):
   "HN_PS_FB_SAC": "Redes Sociales",
   "HN_PS_FB_Wall": "Redes Sociales",
@@ -10166,7 +10175,6 @@ const GENESYS_QUEUE_TO_CATEGORIA = {
   "HN_PS_X_Wall": "Redes Sociales",
   "HN_Chat_Fijo": "Chat Web",
   "HN_Chat_Movil": "Chat Web",
-  "HN_Chat_Ventas": "Chat Web",
   "HN_Mail_Clientes": "Mail Clientes",
   "HN_Mail_VIP": "Mail Corporativo",
   "HN_WA_Corp": "WhatsApp Corporativo",
@@ -10177,6 +10185,25 @@ const GENESYS_QUEUE_TO_CATEGORIA = {
   "HN_Despacho_Mail": "Mail Despacho (Horario Hábil)",
   "HN_Despacho_Mail_FH": "Mail Despacho (Fuera de Horario)",
 };
+// v22.48: colas que a propósito no van en ningún skill; no se avisan como "colas sin skill".
+// HN_Chat_Ventas salió de Chat Web el 2026-12-16 (Oscar: no va en la lista de Multiskill).
+const GENESYS_COLAS_EXCLUIDAS = ["HN_Chat_Ventas"];
+// v22.48: colas de Genesys con nombre de WhatsApp, chat, redes o correo que no están en ningún skill (una cola
+// nueva o renombrada). No se cuentan en ningún lado, así que la pestaña Genesys lo avisa arriba.
+const GENESYS_FAMILIAS_AVISO = /^(hnwa|notransferir|hnchat|hnps|hnmail)/;
+function genesysColasSinSkill(){
+  const excl = new Set(GENESYS_COLAS_EXCLUIDAS.map(genesysNormCola));
+  return (genesysState.queues || [])
+    .filter(q=> q && q.name && !genesysCategoriaDeCola(q.id, q.name) && GENESYS_FAMILIAS_AVISO.test(genesysNormCola(q.name)) && !excl.has(genesysNormCola(q.name)))
+    .map(q=> q.name).sort((a,b)=> a.localeCompare(b));
+}
+function genesysAvisoColasHtml(){
+  const l = genesysColasSinSkill();
+  if(!l.length) return "";
+  const esc = t=> String(t).replace(/[&<>"]/g, c=> ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+  const uno = l.length === 1;
+  return `<div style="margin:0 0 10px;padding:8px 12px;border:1px solid #F59E0B;background:#FFFBEB;border-radius:8px;font-size:12px;color:#92400E;">⚠️ ${uno ? "Hay 1 cola" : `Hay ${l.length} colas`} en Genesys con nombre de WhatsApp, chat, redes o correo que no ${uno ? "está" : "están"} en ningún skill, así que no se ${uno ? "cuenta" : "cuentan"}: <b>${l.map(esc).join(", ")}</b>. Si es una cola nueva o renombrada, hay que agregarla al dashboard para no perder sus datos.</div>`;
+}
 // A pedido de Oscar (2026-09-08): antes de octubre de 2025, Despacho usaba
 // OTRA cola en Genesys (la reemplazaron/renombraron ese mes — por eso las
 // gráficas de Despacho se ven "cortadas" antes de esa fecha). Para no perder
@@ -14585,6 +14612,7 @@ function renderGenesys(){
 
     bodyHtml += `
       <div style="margin-bottom:8px;"><span class="note">Periodo: <b>${periodLabel}</b> — ${catsLabel}</span></div>
+      ${genesysAvisoColasHtml()}
       ${genesysHerramientasHtml()}
       ${workforcePanelHtml}
       <div id="kpi-grid-genesys" class="kpi-grid-common" style="grid-template-columns:repeat(8,1fr);">${kpiHtml}</div>`;
