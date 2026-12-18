@@ -2667,12 +2667,18 @@ let charts = {}; // id -> Chart.js instance
 // salga nítida al pegarla/ampliarla en PowerPoint — a pedido de Oscar, 2026-09-03.
 Chart.defaults.devicePixelRatio = Math.max(3, window.devicePixelRatio || 1);
 
-function initDefaults(){
-  const years = uniqueYears();
-  state.selYears = new Set(); // vacío = "todos los años"
-  const maxY = Math.max(...years);
-  const monthsForMaxY = monthly.filter(r=>r[0]===maxY).map(r=>r[1]);
-  state.selMonths = new Set(monthsForMaxY.length ? [Math.max(...monthsForMaxY)] : []);
+// v22.50 (Oscar, 2026-12-18): el período por defecto es el mes y el año EN CURSO (hora de Honduras). Antes era el
+// último mes cerrado de la base interna (en diciembre salía noviembre) y sin año (en enero habría buscado diciembre
+// del año nuevo). Además se pone una sola vez, al abrir: las recargas de datos (Actualizar, guardar una
+// justificación, reintentos de fondo, subir un archivo) ya no le cambian a la persona el mes que tenga elegido.
+// Solo el botón de restablecer (↺) lo vuelve a poner: initDefaults(true).
+let filtrosIniciados = false;
+function initDefaults(forzar){
+  if(filtrosIniciados && !forzar) return;
+  filtrosIniciados = true;
+  const hoy = genesysHondurasToday();
+  state.selYears = new Set([hoy.year]);
+  state.selMonths = new Set([hoy.month]);
   state.selSkills = new Set(); // vacío = "todos los skills"
 }
 
@@ -3076,14 +3082,21 @@ function parseMonthlyRows(json){
   return rows;
 }
 function parseDailyRows(json){
-  const rows = [];
+  const rows = [], justifOtros = new Map();   // v22.50: ver abajo; viaja pegado a la lista (rows.justifOtros)
   for(const r of json){
     const fechaRaw = pickField(r,["Fecha","Date"]);
     if(!fechaRaw) continue;
     const fecha = fmtDateStr(fechaRaw);
     const skillTxt = pickField(r,["Skill","Cola","Area"]);
     const sIdx = skillIndex(skillTxt);
-    if(sIdx<0) continue;
+    if(sIdx<0){
+      // v22.50 (Oscar, 2026-12-18): Redes Sociales, Chat Web, Mail… no son skills de la base interna, pero su
+      // justificación SÍ se guarda (el Apps Script agrega una fila con ese nombre en Fact_Bitacora_Diaria). Antes
+      // esa fila se descartaba aquí y la justificación nunca se veía. Se guarda aparte, por fecha + skill.
+      const just = pickField(r,["Justificacion","Justificación","Comment"]);
+      if(skillTxt && just) justifOtros.set(`${fecha}|${normKey(skillTxt)}`, String(just));
+      continue;
+    }
     rows.push([
       fecha, sIdx,
       toNum(pickField(r,["Entrantes","Incoming"])),
@@ -3100,6 +3113,7 @@ function parseDailyRows(json){
     ]);
   }
   rows.sort((a,b)=> a[0]<b[0]?-1:(a[0]>b[0]?1:0));
+  rows.justifOtros = justifOtros;
   return rows;
 }
 function parseFcrRows(json){
@@ -7948,7 +7962,7 @@ document.getElementById("btn-reset-top").addEventListener("click", ()=>{
   daily = DAILY_DATA_ORIGINAL.rows.slice();
   SKILLS = MONTHLY_DATA_ORIGINAL.skills.slice();
   uploadInfo = null; uploadError = null;
-  initDefaults();
+  initDefaults(true);   // v22.50: restablecer sí vuelve al mes en curso
   renderAll();
   showBanner(null);
 });
@@ -9302,7 +9316,8 @@ function fbResumenSeleccion(mercados){
 function renderSidebar(){
   const el = document.getElementById("filterbar");
   const tab = state.tab;
-  const years = uniqueYears();
+  // v22.50: más el año en curso y los elegidos, aunque la base interna todavía no tenga su cierre mensual
+  const years = Array.from(new Set([...uniqueYears(), genesysHondurasToday().year, ...state.selYears])).sort((a,b)=>a-b);
   // v22.18: diseño "Opción F". Cada botón sigue siendo .filter-pill con data-kind/data-val,
   // así que el manejo de clics de más abajo es el mismo de antes.
   const boton = (kind, val, texto, on, extra)=>
@@ -10404,7 +10419,10 @@ function genesysSheetMonthlyRow(year, month, skillName){
 // llenado ahí para ese día, simplemente vuelve vacía (no es un error).
 function genesysSheetJustificacion(iso, categoria){
   const sIdx = skillIndex(categoria);
-  if(sIdx<0) return "";
+  if(sIdx<0){   // v22.50: skills que solo vienen de Genesys (Redes Sociales, Chat Web…), por su nombre
+    const otros = daily && daily.justifOtros;
+    return (otros && categoria && otros.get(`${iso}|${normKey(categoria)}`)) || "";
+  }
   const row = daily.find(r=> r[0]===iso && r[1]===sIdx);
   return (row && row[12]) || "";
 }
@@ -11509,7 +11527,11 @@ function genesysPeriodLabelForPeriods(periods){
 // una consulta nueva.
 function genesysQuerySignature(year, month){
   const qp = state.genesysQuickPeriod || "";
-  return `${qp}|${year}-${month}`;
+  // v22.50 (Oscar, 2026-12-18: "hay que recargarlo hasta 2 veces para que salgan las bitácoras"): con un solo mes
+  // marcado hace falta el detalle día por día (bitácora). Antes la firma era solo el mes "foco", así que al pasar
+  // de Nov + Dic a solo Dic (mismo foco) no se volvía a consultar y la bitácora no salía hasta recargar.
+  const diario = (!qp && state.selMonths.size===1) ? "|diario" : "";
+  return `${qp}|${year}-${month}${diario}`;
 }
 // Fecha actual en Honduras (UTC-6 fijo, sin horario de verano), sin depender
 // de la zona horaria del navegador/servidor donde corre el dashboard — para
@@ -14374,7 +14396,9 @@ function renderGenesys(){
   tnpsQxCargar();   // v21.90: TNPS mensual de Qualtrics para la gráfica (una vez; al llegar se vuelve a dibujar)
   const { year: focusYear, month: focusMonth } = genesysFocusPeriod();
   const sig = genesysQuerySignature(focusYear, focusMonth);
-  if(genesysState.lastSig !== sig && !genesysState.loading){
+  // v22.50: lo que se trajo CON el detalle diario sirve también sin él (pasar de 1 a 2 meses no vuelve a consultar)
+  const yaSirve = genesysState.lastSig === sig || genesysState.lastSig === sig + "|diario";
+  if(!yaSirve && !genesysState.loading){
     genesysState.lastSig = sig;
     genesysRunQuery(); // async — cuando termine, se vuelve a llamar renderGenesys()
   }
@@ -14820,7 +14844,7 @@ function renderGenesys(){
             // lápiz, para dejar un comentario de algo que impactó aunque se
             // cerró en objetivo. Se ve: "Objetivo" (verde) – comentario (cursiva).
             const comObj = f.comObj;
-            const pencilObj = meetsObjetivo && skillIndex(r.cat) >= 0
+            const pencilObj = meetsObjetivo   // v22.50: en todos los skills (antes solo los de la base interna)
               ? `<button type="button" class="justif-pencil-btn" title="Agregar comentario al día en Objetivo" onclick="openJustifModal('${r.isoFecha}','${r.cat}',true)">✏️</button>`
               : "";
             const justCell = meetsObjetivo
