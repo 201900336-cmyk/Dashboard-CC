@@ -968,6 +968,16 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   table.data-table tfoot tr.gen-sub:first-child td{border-top:2px solid var(--red);}
   table.data-table tfoot tr.gen-tot td{background:#EFEFEF;}
   .table-wrap{max-height:360px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;background:#fff;}
+  /* v22.51: la BITÁCORA de Genesys muestra el mes completo (antes una caja de 360 px con scroll). "overflow:clip"
+     recorta las esquinas sin volverse caja con scroll, así el encabezado rojo (sticky) queda fijo arriba al bajar
+     por la página. En pantallas angostas sigue siendo una caja con scroll, más alta. */
+  .chart-card.bit-card{overflow:clip;}
+  #genesys-table-wrap.bit-alta{max-height:none;overflow:clip;}
+  @media (max-width:1100px){ #genesys-table-wrap.bit-alta{max-height:80vh;overflow:auto;} }
+  /* v22.51: justificación larga en 2 líneas; un clic la abre o la cierra (completa también al pasar el mouse) */
+  .bit-just-celda{display:flex;align-items:flex-start;gap:4px;}
+  .bit-just{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;}
+  .bit-just.abierta{display:block;-webkit-line-clamp:unset;overflow:visible;}
 
   .empty-msg{padding:24px;text-align:center;color:var(--gray);font-size:12px;}
   .cmp-note{font-size:12px;color:var(--gray);background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 16px;margin-bottom:14px;}
@@ -14812,13 +14822,13 @@ function renderGenesys(){
       bodyHtml += `
       ${insightsHtml}
       ${insightParts.length ? `<div class="note" style="display:block;margin:-6px 0 12px;">💡 Pasá el mouse sobre el NS de cualquier día en la tabla de abajo para ver en qué intervalo de 30 min se concentró el abandono.</div>` : ``}
-      <div class="chart-card">
+      <div class="chart-card bit-card">
         <div class="ch-title"><span>BITÁCORA — ${catsLabel.toUpperCase()} (${periodLabel.toUpperCase()})</span></div>
         <div style="display:flex;justify-content:flex-end;gap:8px;padding:10px 18px 0;">
           <button class="btn-outline" style="font-size:11px;padding:5px 12px;border-radius:16px;font-weight:700;" onclick="openPronosticoModal()">📈 Cargar Pronóstico del mes</button>
         </div>
         ${genesysXlsBoton("bitacora")}
-        <div class="table-wrap" id="genesys-table-wrap"><table class="data-table">
+        <div class="table-wrap bit-alta" id="genesys-table-wrap"><table class="data-table">
           <thead><tr><th>Categoría</th><th>Fecha</th><th>Entrantes</th><th>Pronóstico</th><th>Desviación</th><th>Contestadas</th><th>Abandonadas</th><th>Accesibilidad</th><th>NS</th><th>ASA</th><th>TMO</th><th>Transferidas</th><th>Justificación</th></tr></thead>
           <tbody>${bitacoraRows.map(r=>{
             const f = genesysBitFila(r);   // v22.30: lo mismo que usa el Excel (colores, desviación y justificación)
@@ -14847,10 +14857,12 @@ function renderGenesys(){
             const pencilObj = meetsObjetivo   // v22.50: en todos los skills (antes solo los de la base interna)
               ? `<button type="button" class="justif-pencil-btn" title="Agregar comentario al día en Objetivo" onclick="openJustifModal('${r.isoFecha}','${r.cat}',true)">✏️</button>`
               : "";
+            // v22.51: el texto va en .bit-just (2 líneas; clic = completo) y el lápiz al lado
+            const justCorta = (html, titulo)=> `<div class="bit-just-celda"><span class="bit-just" title="${justifEsc(titulo)}" onclick="this.classList.toggle('abierta')">${html}</span>`;
             const justCell = meetsObjetivo
-              ? `<span style="color:var(--green);font-weight:700;">Objetivo</span>${comObj ? ` <span style="color:var(--gray);font-style:italic;">– ${justifEsc(comObj)}</span>` : ""}${pencilObj}`
+              ? `${justCorta(`<span style="color:var(--green);font-weight:700;">Objetivo</span>${comObj ? ` <span style="color:var(--gray);font-style:italic;">– ${justifEsc(comObj)}</span>` : ""}`, comObj ? `Objetivo – ${comObj}` : "Objetivo")}${pencilObj}</div>`
               : (justTxt
-                  ? `<span style="color:${isObjetivo?"var(--green)":"var(--gray)"};font-weight:${isObjetivo?"700":"400"};">${justifEsc(justTxt)}</span>${pencilBtn}`
+                  ? `${justCorta(`<span style="color:${isObjetivo?"var(--green)":"var(--gray)"};font-weight:${isObjetivo?"700":"400"};">${justifEsc(justTxt)}</span>`, justTxt)}${pencilBtn}</div>`
                   : `<span style="color:var(--gray);">-</span>${pencilBtn}`);
             const pronCell = f.hayPron ? fmtNum(r.pronostico) : `<span style="color:var(--gray);">-</span>`;
             // Desviación: ver genesysBitFila. "-" si no hay Pronóstico cargado en el Sheet para ese día/skill.
