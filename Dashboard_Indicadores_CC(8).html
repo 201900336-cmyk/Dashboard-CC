@@ -1213,6 +1213,9 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   /* v22.52: NS del día y justificación de la bitácora, al final de cada día */
   .rint-tabla td.ns{font-weight:800;border-left:2px solid #DCE2EA;min-width:48px;}
   .rint-tabla td.ns.ok{color:var(--green);} .rint-tabla td.ns.warn{color:#C98A00;} .rint-tabla td.ns.crit{color:var(--red);}
+  /* v22.53: TMO del día contra la meta de TMO del skill (la misma de ⏱️ TMO por Asesor) */
+  .rint-tabla td.tmo{font-weight:800;min-width:44px;color:#1F2937;}
+  .rint-tabla td.tmo.ok{color:var(--green);} .rint-tabla td.tmo.warn{color:#C98A00;} .rint-tabla td.tmo.crit{color:var(--red);}
   .rint-tabla td.rjust{text-align:left;min-width:130px;max-width:190px;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:#5B6472;font-weight:600;}
   .rint-tabla td.rjust.abierta{white-space:normal;line-height:1.35;padding-top:4px;padding-bottom:4px;height:auto;}
   .rint-tabla td.rjust.obj{color:var(--green);}
@@ -8775,6 +8778,8 @@ const XLS_ESTILOS = (()=>{
     // v22.52: NS del día (verde / ámbar / rojo) y justificación de la bitácora
     rtNsV:{ f:"dVerde", b:4, a:"d", n:"pct" }, rtNsA:{ f:"dAmbar", b:4, a:"d", n:"pct" }, rtNsR:{ f:"dRoja", b:4, a:"d", n:"pct" },
     rtPieNsV:{ f:"dVerde", r:"rtTot", b:4, a:"d", n:"pct" }, rtPieNsA:{ f:"dAmbar", r:"rtTot", b:4, a:"d", n:"pct" }, rtPieNsR:{ f:"dRoja", r:"rtTot", b:4, a:"d", n:"pct" },
+    rtTmoV:{ f:"dVerde", b:4, a:"d", n:"seg" }, rtTmoA:{ f:"dAmbar", b:4, a:"d", n:"seg" }, rtTmoR:{ f:"dRoja", b:4, a:"d", n:"seg" }, rtTmoN:{ f:"dNormal", b:4, a:"d", n:"seg" },   // v22.53
+    rtPieTmoV:{ f:"dVerde", r:"rtTot", b:4, a:"d", n:"seg" }, rtPieTmoA:{ f:"dAmbar", r:"rtTot", b:4, a:"d", n:"seg" }, rtPieTmoR:{ f:"dRoja", r:"rtTot", b:4, a:"d", n:"seg" }, rtPieTmoN:{ f:"negrita", r:"rtTot", b:4, a:"d", n:"seg" },
     rtJusV:{ f:"dVerde", b:4, a:"i" }, rtJusG:{ f:"dNormal", b:4, a:"i" }, rtJusR:{ f:"dRoja", b:4, a:"i" },
     rtJusVw:{ f:"dVerde", b:4, a:"iw" }, rtJusGw:{ f:"dNormal", b:4, a:"iw" }, rtJusRw:{ f:"dRoja", b:4, a:"iw" },
   });
@@ -13331,17 +13336,20 @@ function rintTraerDia(iso, ids, queuesById, forzar){
         const res = await genesysQueryDayIntervals(y, m, dd, ids);
         const raw = genesysRawStatsByQueueGrouped(res, b=> genesysIntervalStartLabel(b.interval), queuesById);
         const porLbl = genesysGroupAggByCategoria(raw, queuesById, new Set());
-        const porCat = {}, ns = {};
+        const porCat = {}, ns = {}, tmo = {};
         Object.keys(porLbl).forEach(l=> Object.keys(porLbl[l]).forEach(cat=>{
           const a = porLbl[l][cat];
           // v22.52: NS del día = suma de numeradores ÷ suma de denominadores de oServiceLevel de sus franjas
           if(a.svcDen){ const n = ns[cat] || (ns[cat] = { num:0, den:0 }); n.num += a.svcNum; n.den += a.svcDen; }
+          // v22.53: TMO del día = suma de tHandle ÷ atendidas (el conteo propio de tHandle), igual que la pestaña Genesys
+          const at = a.nHandle || a.nAnswered || 0;
+          if(at && a.tHandleSum){ const t = tmo[cat] || (tmo[cat] = { sum:0, n:0 }); t.sum += a.tHandleSum; t.n += at; }
           const of = a.nOffered || 0;
           if(!of) return;
           const x = porCat[cat] || (porCat[cat] = {});
           x[l] = (x[l] || 0) + of;
         }));
-        return rintDatos[iso] = { estado:"ok", porCat, ns, en: Date.now() };
+        return rintDatos[iso] = { estado:"ok", porCat, ns, tmo, en: Date.now() };
       }catch(e){
         if(e && e.message==="NOT_SIGNED_IN") throw e;
         ultimo = e;
@@ -13422,7 +13430,11 @@ function rintCalcular(){
     let nsNum = 0, nsDen = 0; const nsCat = {};
     if(ok && d.ns) cats.forEach(cat=>{ const x = d.ns[cat]; if(x && x.den){ nsNum += x.num; nsDen += x.den; nsCat[cat] = x.num/x.den; } });
     const ns = nsDen ? nsNum/nsDen : null;
-    filas.push({ iso, dow, ok, error: d && d.estado==="error" ? d.error : null, vals, total,
+    // v22.53: TMO del día (segundos) y su meta; con varios skills, la meta ponderada por lo atendido (solo si todos tienen meta)
+    let tSum = 0, tN = 0, mW = 0, mN = 0;
+    if(ok && d.tmo) cats.forEach(cat=>{ const x = d.tmo[cat]; if(x && x.n){ tSum += x.sum; tN += x.n; const m = genesysMetasTmo[cat]; if(m){ mW += m * x.n; mN += x.n; } } });
+    const tmo = tN ? tSum/tN/1000 : null, tmoMeta = tN && mN===tN ? mW/mN : null;
+    filas.push({ iso, dow, ok, error: d && d.estado==="error" ? d.error : null, vals, total, tmo, tmoMeta, tSum, tN, mW, mN,
       fc: hayFc ? fc : null, recFc, desv: hayFc && ok ? recFc/fc - 1 : null, hoy: iso===hoyIso,
       ns, just: ok ? rintJustificacion(iso, cats, ns, nsCat) : { tipo:"", txt:"" } });
   });
@@ -13455,6 +13467,9 @@ function rintCalcular(){
   // v22.52: NS del período ponderado por lo recibido (igual que el pie de la bitácora) y conteo de excepciones
   const nsPond = lista=>{ let w = 0, s = 0; lista.forEach(f=>{ if(f.ns!==null && f.total > 0){ w += f.total; s += f.ns * f.total; } }); return w ? s/w : null; };
   const nsTotal = nsPond(buenas), nsProm = nsPond(cerradas);
+  // v22.53: TMO del período = tHandle total ÷ atendidas totales (no promedio de TMOs)
+  const tmoPond = lista=>{ let s = 0, n = 0, w = 0, mn = 0; lista.forEach(f=>{ if(f.tN){ s += f.tSum; n += f.tN; w += f.mW; mn += f.mN; } }); return { tmo: n ? s/n/1000 : null, meta: n && mn===n ? w/mn : null }; };
+  const tmoTot = tmoPond(buenas), tmoPro = tmoPond(cerradas);
   const bajoMeta = buenas.filter(f=> f.ns!==null && f.ns < KPISDIA_NS_META).length, sinJust = buenas.filter(f=> f.just.tipo==="falta").length;
   let kPico = null; totCol.forEach((v, k)=>{ if(v > 0 && (kPico===null || v > totCol[kPico])) kPico = k; });
   // Escala de colores: las franjas que se ven, de los días con datos
@@ -13462,7 +13477,7 @@ function rintCalcular(){
   valores.sort((a, b)=> a - b);
   const escala = { min: valores.length ? valores[0] : 0, mid: rintPercentil(valores, 0.5), max: valores.length ? valores[valores.length-1] : 0 };
   return { per, sk, cats, filas, buenas, cerradas, cols, ini, fin, hayOtras, otras, totCol, promCol, total, fcTotal, recFcTotal, fcOk, desv,
-    promDia, promFc, pico, kPico, escala, hoyIso, nsTotal, nsProm, bajoMeta, sinJust, sinFc: cats.filter(c=> skillIndex(c) < 0), conSkillFc: cats.filter(c=> skillIndex(c) >= 0) };
+    promDia, promFc, pico, kPico, escala, hoyIso, nsTotal, nsProm, bajoMeta, sinJust, tmoTot, tmoPro, sinFc: cats.filter(c=> skillIndex(c) < 0), conSkillFc: cats.filter(c=> skillIndex(c) >= 0) };
 }
 // v22.52: la justificación del día según la bitácora. Un skill: "Objetivo" (y su comentario) si cerró en 85% o
 // más; si cerró abajo, el texto de la bitácora o "Sin justificación". Varios skills: los que cerraron abajo, cada
@@ -13490,8 +13505,12 @@ function rintAjustarAncho(){
   const wrap = document.querySelector("#rint-modal .rint-tabla-wrap"), t = wrap && wrap.querySelector("table.rint-tabla");
   if(!t) return;
   t.style.zoom = "";
-  const disp = wrap.clientWidth - 2, nat = t.scrollWidth;
-  if(nat > disp) t.style.zoom = Math.max(0.75, disp / nat).toFixed(3);
+  // v22.53: se mide de nuevo después de cada ajuste — con el zoom, algunas columnas no se achican en proporción exacta
+  let z = 1;
+  for(let i = 0; i < 5 && z > 0.75 && wrap.scrollWidth > wrap.clientWidth + 1; i++){
+    z = Math.max(0.75, z * (wrap.clientWidth - 2) / wrap.scrollWidth);
+    t.style.zoom = z.toFixed(3);
+  }
 }
 window.addEventListener("resize", ()=>{ const o = document.getElementById("rint-modal-overlay"); if(o && o.style.display==="flex") rintAjustarAncho(); });
 function rintColor(v, e){
@@ -13658,9 +13677,12 @@ function rintDibujar(){
   const th = c.cols.map(k=> `<th class="franja">${RINT_LABELS[k]}</th>`).join("");
   // v22.52: NS del día y justificación (clic = texto completo; al pasar el mouse también se ve)
   const escJ = t=> String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  // v22.53: TMO en segundos como en la pestaña Genesys; al pasar el mouse, en mm:ss y con la meta
+  const celdaTmo = (tmo, meta)=> tmo===null || tmo===undefined ? `<td class="tmo">—</td>`
+    : `<td class="tmo ${meta ? tmoAsesorSemaforoClase(tmo, meta) : ""}" title="TMO ${tmoFmtMMSS(tmo)} (${Math.round(tmo)} s)${meta ? ` · meta ${tmoFmtMMSS(meta)} (${Math.round(meta)} s) · ${tmoAsesorSemaforoTexto(tmoAsesorSemaforoClase(tmo, meta))}` : " · sin meta de TMO"}">${Math.round(tmo)}s</td>`;
   function rintCeldasNs(f){
-    if(!f.ok) return `<td class="ns">—</td><td class="rjust">—</td>`;
-    return `<td class="ns ${rintNsClase(f.ns)}">${f.ns===null ? "—" : fmtVal(f.ns, "pct")}</td><td class="rjust ${f.just.tipo}" title="${escJ(f.just.txt)}" onclick="this.classList.toggle('abierta')">${f.just.txt ? escJ(f.just.txt) : "—"}</td>`;
+    if(!f.ok) return `<td class="ns">—</td><td class="tmo">—</td><td class="rjust">—</td>`;
+    return `<td class="ns ${rintNsClase(f.ns)}">${f.ns===null ? "—" : fmtVal(f.ns, "pct")}</td>${celdaTmo(f.tmo, f.tmoMeta)}<td class="rjust ${f.just.tipo}" title="${escJ(f.just.txt)}" onclick="this.classList.toggle('abierta')">${f.just.txt ? escJ(f.just.txt) : "—"}</td>`;
   }
   const resumenExc = `${c.bajoMeta ? `${c.bajoMeta} ${c.bajoMeta===1 ? "día" : "días"} bajo 85%` : "Todos en Objetivo"}${c.sinJust ? ` · ${c.sinJust} sin justificar` : ""}`;
   const filasHtml = c.filas.map(f=>{
@@ -13670,17 +13692,18 @@ function rintDibujar(){
     return `<tr class="${f.hoy ? "hoy" : ""}${f.ok ? "" : " sin"}"><td class="fx f1" title="${rintFechaCorta(f.iso)}">${Number(f.iso.slice(8,10))}/${Number(f.iso.slice(5,7))}${f.hoy ? "*" : ""}</td><td class="fx f2" title="${DIAS_SEMANA[f.dow]}">${DIAS_SEMANA[f.dow].slice(0,3)}</td><td class="fx f3 fc">${f.fc===null ? "—" : fmtNum(f.fc)}</td>${celdas}${c.hayOtras ? `<td class="otras">${f.ok ? fmtNum(f.otras) : "—"}</td>` : ""}<td class="tot">${f.ok ? fmtNum(f.total) : "—"}</td><td class="desv ${dc}">${rintDesvTxt(f.desv)}</td>${rintCeldasNs(f)}</tr>`;
   }).join("");
   const sumOtras = c.buenas.reduce((a, f)=> a + f.otras, 0), promOtras = c.cerradas.length ? c.cerradas.reduce((a, f)=> a + f.otras, 0)/c.cerradas.length : null;
-  const pieTot = `<tr class="pie p1"><td class="fx f1">Total</td><td class="fx f2"></td><td class="fx f3 fc">${c.fcTotal===null ? "—" : fmtNum(c.fcTotal)}</td>${c.cols.map(k=> `<td>${fmtNum(c.totCol[k])}</td>`).join("")}${c.hayOtras ? `<td>${fmtNum(sumOtras)}</td>` : ""}<td class="tot">${fmtNum(c.total)}</td><td class="desv ${clase}">${rintDesvTxt(c.desv)}</td><td class="ns ${rintNsClase(c.nsTotal)}">${c.nsTotal===null ? "—" : fmtVal(c.nsTotal, "pct")}</td><td class="rjust">${resumenExc}</td></tr>`;
-  const piePro = `<tr class="pie p2"><td class="fx f1">Promedio</td><td class="fx f2"></td><td class="fx f3 fc">${c.promFc===null ? "—" : fmtNum(c.promFc)}</td>${c.cols.map(k=> `<td>${c.promCol[k]===null ? "—" : fmtNum(c.promCol[k])}</td>`).join("")}${c.hayOtras ? `<td>${promOtras===null ? "—" : fmtNum(promOtras)}</td>` : ""}<td class="tot">${c.promDia===null ? "—" : fmtNum(c.promDia)}</td><td></td><td class="ns ${rintNsClase(c.nsProm)}">${c.nsProm===null ? "—" : fmtVal(c.nsProm, "pct")}</td><td class="rjust">${""}</td></tr>`;
+  const pieTot = `<tr class="pie p1"><td class="fx f1">Total</td><td class="fx f2"></td><td class="fx f3 fc">${c.fcTotal===null ? "—" : fmtNum(c.fcTotal)}</td>${c.cols.map(k=> `<td>${fmtNum(c.totCol[k])}</td>`).join("")}${c.hayOtras ? `<td>${fmtNum(sumOtras)}</td>` : ""}<td class="tot">${fmtNum(c.total)}</td><td class="desv ${clase}">${rintDesvTxt(c.desv)}</td><td class="ns ${rintNsClase(c.nsTotal)}">${c.nsTotal===null ? "—" : fmtVal(c.nsTotal, "pct")}</td>${celdaTmo(c.tmoTot.tmo, c.tmoTot.meta)}<td class="rjust">${resumenExc}</td></tr>`;
+  const piePro = `<tr class="pie p2"><td class="fx f1">Promedio</td><td class="fx f2"></td><td class="fx f3 fc">${c.promFc===null ? "—" : fmtNum(c.promFc)}</td>${c.cols.map(k=> `<td>${c.promCol[k]===null ? "—" : fmtNum(c.promCol[k])}</td>`).join("")}${c.hayOtras ? `<td>${promOtras===null ? "—" : fmtNum(promOtras)}</td>` : ""}<td class="tot">${c.promDia===null ? "—" : fmtNum(c.promDia)}</td><td></td><td class="ns ${rintNsClase(c.nsProm)}">${c.nsProm===null ? "—" : fmtVal(c.nsProm, "pct")}</td>${celdaTmo(c.tmoPro.tmo, c.tmoPro.meta)}<td class="rjust">${""}</td></tr>`;
   const tabla = `<div class="kpisdia-section-title">🗓️ Recibido por franja de 30 min · ${c.sk.nombre}
       <span class="rint-leyenda">Menos <span class="rint-grad"></span> Más</span></div>
     <div class="rint-tabla-wrap"><table class="rint-tabla">
-      <thead><tr><th class="fx f1">Fecha</th><th class="fx f2">Día</th><th class="fx f3">FC</th>${th}${c.hayOtras ? "<th>Otras horas</th>" : ""}<th>Total</th><th>Desv.</th><th>NS</th><th>Justificación</th></tr></thead>
+      <thead><tr><th class="fx f1">Fecha</th><th class="fx f2">Día</th><th class="fx f3">FC</th>${th}${c.hayOtras ? "<th>Otras horas</th>" : ""}<th>Total</th><th>Desv.</th><th>NS</th><th title="Tiempo medio de operación (segundos)">TMO</th><th>Justificación</th></tr></thead>
       <tbody>${filasHtml || `<tr><td class="fx f1" colspan="3">Sin días con estos filtros</td></tr>`}</tbody>
       <tfoot>${pieTot}${piePro}</tfoot></table></div>
     <div class="rint-notas">Recibido: llamadas que entraron a la cola en Genesys (contestadas o no). FC: pronóstico del día de la bitácora (es del día completo, no por franja).
       Desv. = Recibido ÷ FC − 1 (roja: entraron más que el FC), solo días y skills con FC. Promedio: por día${c.filas.some(f=> f.hoy) ? ", sin contar hoy (*, va en curso)" : ""}.
       NS: nivel de servicio del día en Genesys (verde 85% o más, ámbar 80–84.9%, rojo menos de 80%); el del Total y el Promedio, ponderado por lo recibido.
+      TMO: tiempo medio de operación del día en Genesys, en segundos (tiempo de manejo ÷ atendidas; el del Total y el Promedio con todo el período, no promediando TMOs). Verde: dentro de la meta de TMO del skill; ámbar: hasta 15% arriba; rojo: más arriba${c.cats.length > 1 ? " (con varios skills, la meta se pondera por lo atendido)" : ""}.
       Justificación: la de la bitácora (clic en el texto para verlo completo).</div>`;
   cuerpo.innerHTML = `<div class="kpisdia-inner">${hero}${valid}${kpis}${grafica}${tabla}</div>`;
   const det = cuerpo.querySelector(".ia-valid");
@@ -13729,8 +13752,10 @@ function rintExcel(){
   const wb = XLSX.utils.book_new(), hojas = {};
   // Hoja 1: Por intervalo
   const h = new XlsHoja();
-  const nC = c.cols.length, cOtras = 3 + nC, cTot = cOtras + (c.hayOtras ? 1 : 0), cDesv = cTot + 1, cNs = cDesv + 1, cJus = cDesv + 2;   // v22.52: NS y Justificación
+  const nC = c.cols.length, cOtras = 3 + nC, cTot = cOtras + (c.hayOtras ? 1 : 0), cDesv = cTot + 1, cNs = cDesv + 1, cTmo = cDesv + 2, cJus = cDesv + 3;   // v22.52: NS y Justificación · v22.53: TMO
   const nsEst = (ns, pie)=> ns===null || ns===undefined ? (pie ? "rtPieGuion" : "rtGuion") : (pie ? "rtPieNs" : "rtNs") + (ns >= 0.85 ? "V" : ns >= 0.80 ? "A" : "R");
+  const tmoEst = (tmo, meta, pie)=> tmo===null || tmo===undefined ? (pie ? "rtPieGuion" : "rtGuion") : (pie ? "rtPieTmo" : "rtTmo") + ({ ok:"V", warn:"A", crit:"R" }[meta ? tmoAsesorSemaforoClase(tmo, meta) : ""] || "N");
+  const tmoVal = tmo=> tmo===null || tmo===undefined ? "—" : Math.round(tmo);
   const jusEst = (f, w)=> (f.just.tipo==="obj" ? "rtJusV" : f.just.tipo==="falta" ? "rtJusR" : "rtJusG") + (w ? "w" : "");
   const resumenExc = `${c.bajoMeta ? `${c.bajoMeta} ${c.bajoMeta===1 ? "día" : "días"} bajo 85%` : "Todos en Objetivo"}${c.sinJust ? ` · ${c.sinJust} sin justificar` : ""}`;
   h.set(0, 0, titulo, "rtTit"); h.set(0, 1, "", "rtTit"); h.set(0, 2, "", "rtTit"); h.unir(0, 0, 0, 2);
@@ -13738,7 +13763,7 @@ function rintExcel(){
   h.fila(1, 0, ["Fecha", "Día", "FC"], ["rtEncI", "rtEncI", "rtEncC"]);
   c.cols.forEach((k, i)=> h.set(1, 3+i, RINT_LABELS[k], "rtEncC"));
   if(c.hayOtras) h.set(1, cOtras, "Otras horas", "rtEncC");
-  h.set(1, cTot, "Total", "rtEncC"); h.set(1, cDesv, "Desv.", "rtEncC"); h.set(1, cNs, "NS", "rtEncC"); h.set(1, cJus, "Justificación (bitácora)", "rtEncI");
+  h.set(1, cTot, "Total", "rtEncC"); h.set(1, cDesv, "Desv.", "rtEncC"); h.set(1, cNs, "NS", "rtEncC"); h.set(1, cTmo, "TMO", "rtEncC"); h.set(1, cJus, "Justificación (bitácora)", "rtEncI");
   const desvEst = (d, pie)=> (pie ? "rtPieDesv" : "rtDesv") + (d===null ? "N" : rintDesvClase(d)==="rojo" ? "R" : rintDesvClase(d)==="verde" ? "V" : "N");
   let r = 2;
   c.filas.forEach(f=>{
@@ -13750,6 +13775,7 @@ function rintExcel(){
     h.set(r, cTot, f.ok ? f.total : "—", f.ok ? "rtTotal" : "rtGuion");
     h.set(r, cDesv, f.desv===null ? "—" : f.desv, f.desv===null ? "rtGuion" : desvEst(f.desv, false));
     h.set(r, cNs, f.ok && f.ns!==null ? f.ns : "—", nsEst(f.ok ? f.ns : null, false));
+    h.set(r, cTmo, f.ok ? tmoVal(f.tmo) : "—", tmoEst(f.ok ? f.tmo : null, f.tmoMeta, false));
     h.set(r, cJus, f.ok && f.just.txt ? f.just.txt : "—", f.ok && f.just.txt ? jusEst(f, false) : "rtGuion");
     r++;
   });
@@ -13763,6 +13789,7 @@ function rintExcel(){
   h.set(r, cTot, c.total, "rtPieNum");
   h.set(r, cDesv, c.desv===null ? "—" : c.desv, c.desv===null ? "rtPieGuion" : desvEst(c.desv, true));
   h.set(r, cNs, c.nsTotal===null ? "—" : c.nsTotal, nsEst(c.nsTotal, true));
+  h.set(r, cTmo, tmoVal(c.tmoTot.tmo), tmoEst(c.tmoTot.tmo, c.tmoTot.meta, true));
   h.set(r, cJus, resumenExc, "rtPieTxt");
   r++;
   h.fila(r, 0, ["Promedio", ""], "rtPieTxt"); h.unir(r, 0, r, 1);
@@ -13771,14 +13798,15 @@ function rintExcel(){
   if(c.hayOtras) h.set(r, cOtras, promOtras===null ? "—" : promOtras, promOtras===null ? "rtPieGuion" : "rtPieDec");
   h.set(r, cTot, c.promDia===null ? "—" : c.promDia, c.promDia===null ? "rtPieGuion" : "rtPieDec");
   h.set(r, cDesv, "", "rtPieTxt");
-  h.set(r, cNs, c.nsProm===null ? "—" : c.nsProm, nsEst(c.nsProm, true)); h.set(r, cJus, "", "rtPieTxt");
+  h.set(r, cNs, c.nsProm===null ? "—" : c.nsProm, nsEst(c.nsProm, true)); h.set(r, cTmo, tmoVal(c.tmoPro.tmo), tmoEst(c.tmoPro.tmo, c.tmoPro.meta, true)); h.set(r, cJus, "", "rtPieTxt");
   r += 2;
   [ "Recibido: llamadas que entraron a la cola en Genesys (contestadas o no), por franja de 30 minutos (hora de Honduras).",
     "FC: pronóstico del día de la bitácora (es del día completo, no por franja). Desv. = Recibido ÷ FC − 1, solo días y skills con FC (roja: entraron más que el FC).",
     `Promedio: por día${c.filas.some(f=> f.hoy) ? `, sin hoy (${rintFechaCorta(c.hoyIso)} va en curso: *)` : ""}.${c.hayOtras ? ` Otras horas: fuera de ${RINT_LABELS[c.ini]}–${RINT_LABELS[c.fin]}.` : ""}`,
     "NS: nivel de servicio del día en Genesys (verde 85% o más, ámbar 80–84.9%, rojo menos de 80%); el del Total y el Promedio, ponderado por lo recibido. Justificación: la de la bitácora.",
+    "TMO: tiempo medio de operación del día en Genesys, en segundos (tiempo de manejo ÷ atendidas). Verde: dentro de la meta de TMO del skill; ámbar: hasta 15% arriba; rojo: más arriba.",
     `Generado el ${kpisDiaLabel(genesysHondurasToday())} desde el Dashboard de Indicadores.` ].forEach(t=>{ h.set(r, 0, t, "rtNota"); r++; });
-  h.cols = [10.5, 11, 7.5].concat(c.cols.map(()=> 6.3)).concat(c.hayOtras ? [8.5] : []).concat([8.5, 8, 7.5, 60]);
+  h.cols = [10.5, 11, 7.5].concat(c.cols.map(()=> 6.3)).concat(c.hayOtras ? [8.5] : []).concat([8.5, 8, 7.5, 7.5, 60]);
   h.panel = { x:3, y:2 };
   if(c.filas.length && nC) h.escalas = [`${XLSX.utils.encode_cell({ r:2, c:3 })}:${XLSX.utils.encode_cell({ r:ultimaFila, c:2+nC })}`];
   const nom1 = "Por intervalo";
@@ -13787,7 +13815,7 @@ function rintExcel(){
   const h2 = new XlsHoja();
   h2.set(0, 0, titulo, "rtTit"); h2.set(0, 1, "", "rtTit"); h2.unir(0, 0, 0, 1);
   h2.set(0, 2, `${c.sk.nombre} · Recibido por día vs FC`, "rtSub");
-  h2.fila(1, 0, ["Fecha", "Día", "Recibido", "FC", "Diferencia", "Desv.", "NS", "Justificación (bitácora)"], ["rtEncI", "rtEncI", "rtEncC", "rtEncC", "rtEncC", "rtEncC", "rtEncC", "rtEncI"]);
+  h2.fila(1, 0, ["Fecha", "Día", "Recibido", "FC", "Diferencia", "Desv.", "NS", "TMO", "Justificación (bitácora)"], ["rtEncI", "rtEncI", "rtEncC", "rtEncC", "rtEncC", "rtEncC", "rtEncC", "rtEncC", "rtEncI"]);
   let r2 = 2;
   c.filas.forEach(f=>{
     h2.set(r2, 0, serial(f.iso), "rtFecha");
@@ -13797,21 +13825,22 @@ function rintExcel(){
     h2.set(r2, 4, f.desv===null ? "—" : f.recFc - f.fc, f.desv===null ? "rtGuion" : "rtNumSigno");
     h2.set(r2, 5, f.desv===null ? "—" : f.desv, f.desv===null ? "rtGuion" : desvEst(f.desv, false));
     h2.set(r2, 6, f.ok && f.ns!==null ? f.ns : "—", nsEst(f.ok ? f.ns : null, false));
-    h2.set(r2, 7, f.ok && f.just.txt ? f.just.txt : "—", f.ok && f.just.txt ? jusEst(f, true) : "rtGuion");
+    h2.set(r2, 7, f.ok ? tmoVal(f.tmo) : "—", tmoEst(f.ok ? f.tmo : null, f.tmoMeta, false));
+    h2.set(r2, 8, f.ok && f.just.txt ? f.just.txt : "—", f.ok && f.just.txt ? jusEst(f, true) : "rtGuion");
     r2++;
   });
   h2.fila(r2, 0, ["Total", ""], "rtPieTxt"); h2.unir(r2, 0, r2, 1);
   h2.set(r2, 2, c.total, "rtPieNum"); h2.set(r2, 3, c.fcTotal===null ? "—" : c.fcTotal, c.fcTotal===null ? "rtPieGuion" : "rtPieFc");
   h2.set(r2, 4, c.desv===null ? "—" : c.recFcTotal - c.fcOk, c.desv===null ? "rtPieGuion" : "rtPieNumSigno");
   h2.set(r2, 5, c.desv===null ? "—" : c.desv, c.desv===null ? "rtPieGuion" : desvEst(c.desv, true));
-  h2.set(r2, 6, c.nsTotal===null ? "—" : c.nsTotal, nsEst(c.nsTotal, true)); h2.set(r2, 7, resumenExc, "rtPieTxt");
+  h2.set(r2, 6, c.nsTotal===null ? "—" : c.nsTotal, nsEst(c.nsTotal, true)); h2.set(r2, 7, tmoVal(c.tmoTot.tmo), tmoEst(c.tmoTot.tmo, c.tmoTot.meta, true)); h2.set(r2, 8, resumenExc, "rtPieTxt");
   r2++;
   h2.fila(r2, 0, ["Promedio", ""], "rtPieTxt"); h2.unir(r2, 0, r2, 1);
   h2.set(r2, 2, c.promDia===null ? "—" : c.promDia, c.promDia===null ? "rtPieGuion" : "rtPieDec");
   h2.set(r2, 3, c.promFc===null ? "—" : c.promFc, c.promFc===null ? "rtPieGuion" : "rtPieFcDec");
   h2.set(r2, 4, "", "rtPieTxt"); h2.set(r2, 5, "", "rtPieTxt");
-  h2.set(r2, 6, c.nsProm===null ? "—" : c.nsProm, nsEst(c.nsProm, true)); h2.set(r2, 7, "", "rtPieTxt");
-  h2.cols = [10.5, 11, 10, 9, 10.5, 8.5, 8, 70];
+  h2.set(r2, 6, c.nsProm===null ? "—" : c.nsProm, nsEst(c.nsProm, true)); h2.set(r2, 7, tmoVal(c.tmoPro.tmo), tmoEst(c.tmoPro.tmo, c.tmoPro.meta, true)); h2.set(r2, 8, "", "rtPieTxt");
+  h2.cols = [10.5, 11, 10, 9, 10.5, 8.5, 8, 7.5, 70];
   h2.panel = { y:2 };
   XLSX.utils.book_append_sheet(wb, h2.hoja(), "Por día"); hojas["Por día"] = h2;
   // Hoja 3: Validación
